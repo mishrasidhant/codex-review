@@ -93,31 +93,47 @@ if [[ -z "$BASE_REF" ]]; then
   fi
 fi
 
-# Fetch PR refs (list open PRs)
+# Fetch PR refs and discover open PRs
 echo "⟲ Fetching PR refs from origin..."
 git fetch origin '+refs/pull/*/head:refs/remotes/origin/pr/*' -q || true
 
-# Discover PR numbers with git (no API)
-mapfile -t PRS < <(git ls-remote --quiet origin 'refs/pull/*/head' | sed -E 's#.+\trefs/pull/([0-9]+)/head#\1#' | sort -n | uniq)
-
-if [[ ${#PRS[@]} -eq 0 ]]; then
-  die "no PR refs found. Repo private? Ensure you have access. For titles, set GITHUB_TOKEN."
-fi
-
-# Optionally fetch PR titles via API if token exists
+# Discover open PR numbers
 declare -A PR_TITLES
 if [[ -n "${GITHUB_TOKEN:-}" ]] && command -v curl >/dev/null 2>&1; then
-  # Pull open PRs (up to 100)
+  # Use GitHub API to get only open PRs (up to 100)
+  echo "⟲ Fetching open PRs via GitHub API..."
   API_URL="https://api.github.com/repos/${REPO_SLUG}/pulls?state=open&per_page=100"
   TITLES_JSON="$(curl -sS -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" "$API_URL" || true)"
-  # Very light JSON parsing without jq
-  # Extract pairs: number and title using grep/sed; safe enough for display
+  
+  # Extract PR numbers and titles from API response
+  mapfile -t PRS < <(printf "%s\n" "$TITLES_JSON" \
+      | awk '/"number":/ {print $2}' \
+      | sed -E 's/,?$//' \
+      | sort -n | uniq)
+  
+  # Extract titles
   while read -r num title; do
     PR_TITLES["$num"]="$title"
   done < <(printf "%s\n" "$TITLES_JSON" \
       | awk '/"number":/ {n=$2} /"title":/ {sub(/^ *"title": "/,""); sub(/",?$/,""); t=$0; gsub(/\\"/,"\"",t); if(n!=""){print n, t; n=""}}' \
       | sed -E 's/,?$//' \
       | sed -E 's/^([0-9]+) (.*)$/\1\t\2/')
+else
+  # Fallback: discover all PRs with git (no API)
+  echo "⟲ Discovering PRs via git (no API token available)..."
+  echo "   Note: To see only open PRs, set GITHUB_TOKEN environment variable"
+  mapfile -t PRS < <(git ls-remote --quiet origin 'refs/pull/*/head' | sed -E 's#.+\trefs/pull/([0-9]+)/head#\1#' | sort -n | uniq)
+fi
+
+if [[ ${#PRS[@]} -eq 0 ]]; then
+  die "no PR refs found. Repo private? Ensure you have access. For open PRs only, set GITHUB_TOKEN."
+fi
+
+# Show count of discovered PRs
+if [[ -n "${GITHUB_TOKEN:-}" ]] && command -v curl >/dev/null 2>&1; then
+  echo "   Found ${#PRS[@]} open PRs"
+else
+  echo "   Found ${#PRS[@]} PRs (all statuses - set GITHUB_TOKEN for open PRs only)"
 fi
 
 choose_pr_interactive() {
