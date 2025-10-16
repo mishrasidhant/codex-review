@@ -103,21 +103,38 @@ if [[ -n "${GITHUB_TOKEN:-}" ]] && command -v curl >/dev/null 2>&1; then
   # Use GitHub API to get only open PRs (up to 100)
   echo "⟲ Fetching open PRs via GitHub API..."
   API_URL="https://api.github.com/repos/${REPO_SLUG}/pulls?state=open&per_page=100"
-  TITLES_JSON="$(curl -sS -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" "$API_URL" || true)"
+  TITLES_JSON="$(curl -sS -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" "$API_URL" 2>/dev/null || true)"
   
-  # Extract PR numbers and titles from API response
-  mapfile -t PRS < <(printf "%s\n" "$TITLES_JSON" \
-      | awk '/"number":/ {print $2}' \
-      | sed -E 's/,?$//' \
-      | sort -n | uniq)
-  
-  # Extract titles
-  while read -r num title; do
-    PR_TITLES["$num"]="$title"
-  done < <(printf "%s\n" "$TITLES_JSON" \
-      | awk '/"number":/ {n=$2} /"title":/ {sub(/^ *"title": "/,""); sub(/",?$/,""); t=$0; gsub(/\\"/,"\"",t); if(n!=""){print n, t; n=""}}' \
-      | sed -E 's/,?$//' \
-      | sed -E 's/^([0-9]+) (.*)$/\1\t\2/')
+  # Check if API call was successful (not an error response)
+  if [[ "$TITLES_JSON" =~ ^\[.*\]$ ]] && ! [[ "$TITLES_JSON" =~ "Bad credentials"|"Not Found"|"message" ]]; then
+    # Extract PR numbers and titles from API response
+    if command -v jq >/dev/null 2>&1; then
+      # Use jq if available (more reliable)
+      mapfile -t PRS < <(printf "%s\n" "$TITLES_JSON" | jq -r '.[].number' | sort -n)
+      while IFS=$'\t' read -r num title; do
+        PR_TITLES["$num"]="$title"
+      done < <(printf "%s\n" "$TITLES_JSON" | jq -r '.[] | "\(.number)\t\(.title)"')
+    else
+      # Fallback: simpler awk approach
+      mapfile -t PRS < <(printf "%s\n" "$TITLES_JSON" \
+          | awk -F'"' '/"number":/ {print $4}' \
+          | sort -n | uniq)
+      
+      # Extract titles with simpler parsing
+      while IFS= read -r line; do
+        if [[ "$line" =~ \"number\":[[:space:]]*([0-9]+) ]]; then
+          num="${BASH_REMATCH[1]}"
+        elif [[ "$line" =~ \"title\":[[:space:]]*\"([^\"]+)\" ]]; then
+          title="${BASH_REMATCH[1]}"
+          PR_TITLES["$num"]="$title"
+        fi
+      done < <(printf "%s\n" "$TITLES_JSON")
+    fi
+  else
+    # API failed, fall back to git discovery
+    echo "   API call failed, falling back to git discovery..."
+    mapfile -t PRS < <(git ls-remote --quiet origin 'refs/pull/*/head' | sed -E 's#.+\trefs/pull/([0-9]+)/head#\1#' | sort -n | uniq)
+  fi
 else
   # Fallback: discover all PRs with git (no API)
   echo "⟲ Discovering PRs via git (no API token available)..."
