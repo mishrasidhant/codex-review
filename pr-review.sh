@@ -120,6 +120,7 @@ if command -v jq >/dev/null 2>&1 && [[ -n "${GITHUB_TOKEN:-}" ]]; then
 fi
 
 # Fallback: discover PRs from git refs
+set +u  # Temporarily disable strict mode for array checks
 if [[ ${#PRS[@]} -eq 0 ]]; then
   echo "🔍 Discovering PRs from git refs..."
   mapfile -t PRS < <(git ls-remote origin 'refs/pull/*/head' 2>/dev/null | \
@@ -130,7 +131,8 @@ if [[ ${#PRS[@]} -eq 0 ]]; then
   die "No PRs found in repository"
 fi
 
-echo "   Found ${#PRS[@]} PR(s)"
+echo "Found ${#PRS[@]} PR(s)"
+set -u  # Re-enable strict mode
 
 # Interactive PR selection
 if [[ -z "$PR_NUMBER" ]]; then
