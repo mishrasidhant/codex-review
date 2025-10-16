@@ -14,7 +14,7 @@ set -euo pipefail
 SCRIPT_NAME="$(basename "$0")"
 BASE_REF=""
 PR_NUMBER=""
-OUTPUT_DIR="pr-reviews"
+OUTPUT_DIR=""  # Will be set based on repo name
 
 # Global arrays for PR discovery
 declare -a PRS
@@ -90,28 +90,55 @@ EOF
 
 usage() {
   cat <<EOF
-Usage: $SCRIPT_NAME [-b base_ref] [-p pr_number] [-o out_dir] [-h]
+NAME
+        $SCRIPT_NAME - AI-powered pull request review using Codex CLI
 
-IMPORTANT: Run this script from within the git repository you want to review!
+SYNOPSIS
+        $SCRIPT_NAME [-b base_ref] [-o output_dir] [-p pr_number] [-h]
 
-Options:
-  -b  Base branch to diff against (default: origin/main)
-  -p  PR number (non-interactive mode)
-  -o  Output directory for review files (default: pr-reviews)
-  -h  Show help
+DESCRIPTION
+        Generate comprehensive AI-powered code reviews for GitHub pull requests.
+        Must be run from within the git repository you want to review.
 
-Requirements:
-  - codex CLI must be installed and authenticated (run 'codex login' first)
-  - Must be run inside a git repository with a GitHub remote
+OPTIONS
+        -b base_ref
+                Base branch to compare against. Defaults to auto-detection from
+                PR target (requires GITHUB_TOKEN) or origin/main.
 
-Environment:
-  GITHUB_TOKEN  Optional, for fetching PR titles and listing only open PRs
+        -o output_dir
+                Output directory for review files.
+                Default: $TMPDIR/pr-reviews/{org-repo} (system temp directory)
 
-Examples:
-  cd /path/to/your/repo           # Navigate to the repository first!
-  $SCRIPT_NAME                    # Interactive: choose from open PRs
-  $SCRIPT_NAME -p 123             # Review PR #123 non-interactively
-  $SCRIPT_NAME -b origin/develop  # Use a different base branch
+        -p pr_number
+                PR number for non-interactive review mode. Without this flag,
+                the script will display an interactive menu to select a PR.
+
+        -h      Display this help message and exit.
+
+ENVIRONMENT
+        GITHUB_TOKEN
+                Optional personal access token for enhanced functionality:
+                  - Fetches PR titles for selection menu
+                  - Lists only open PRs (instead of all PRs)
+                  - Auto-detects correct base branch from PR target
+
+EXAMPLES
+        Interactive mode (select from available PRs):
+                cd /path/to/your/repo
+                $SCRIPT_NAME
+
+        Review specific PR non-interactively:
+                $SCRIPT_NAME -p 123
+
+        Override base branch:
+                $SCRIPT_NAME -p 123 -b origin/develop
+
+REQUIREMENTS
+        - codex CLI (install and authenticate with 'codex login')
+        - git repository with GitHub remote
+        - Active ChatGPT Plus/Pro/Team/Enterprise subscription
+        - jq (optional, required for GITHUB_TOKEN functionality)
+
 EOF
 }
 
@@ -158,6 +185,28 @@ infer_repo_slug() {
   else
     die "Origin remote is not a GitHub URL: $origin_url"
   fi
+}
+
+setup_output_directory() {
+  local repo_slug="$1"
+  
+  # If user specified output dir via -o flag, use it
+  if [[ -n "$OUTPUT_DIR" ]]; then
+    return
+  fi
+  
+  # Use system temp directory (TMPDIR on macOS, /tmp on Linux)
+  local temp_base="${TMPDIR:-/tmp}"
+  # Remove trailing slash if present
+  temp_base="${temp_base%/}"
+  
+  # Create directory path: /tmp/pr-reviews/org-repo
+  local safe_repo_name
+  safe_repo_name=$(echo "$repo_slug" | tr '/' '-')
+  OUTPUT_DIR="${temp_base}/pr-reviews/${safe_repo_name}"
+  
+  # Create the directory if it doesn't exist
+  mkdir -p "$OUTPUT_DIR" || die "Failed to create output directory: $OUTPUT_DIR"
 }
 
 setup_base_ref() {
@@ -279,6 +328,7 @@ get_pr_metadata() {
   local pr_number="$2"
   declare -g PR_TITLE=""
   declare -g PR_BODY=""
+  declare -g PR_BASE_REF=""
   declare -g PR_URL="https://github.com/${repo_slug}/pull/${pr_number}"
   
   if [[ -n "${GITHUB_TOKEN:-}" ]]; then
@@ -289,6 +339,7 @@ get_pr_metadata() {
     if command -v jq >/dev/null 2>&1; then
       PR_TITLE=$(echo "$pr_data" | jq -r '.title // "No title"')
       PR_BODY=$(echo "$pr_data" | jq -r '.body // "No description"')
+      PR_BASE_REF=$(echo "$pr_data" | jq -r '.base.ref // ""')
     fi
   fi
 }
@@ -415,9 +466,10 @@ offer_to_open_in_editor() {
 
 main() {
   # Parse command line arguments
+  local user_specified_base=false
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      -b) BASE_REF="$2"; shift 2;;
+      -b) BASE_REF="$2"; user_specified_base=true; shift 2;;
       -p) PR_NUMBER="$2"; shift 2;;
       -o) OUTPUT_DIR="$2"; shift 2;;
       -h|--help) usage; exit 0;;
@@ -431,7 +483,10 @@ main() {
   local repo_slug
   repo_slug=$(infer_repo_slug)
   echo "📦 Repository: $repo_slug"
-  setup_base_ref
+  
+  # Setup output directory in system temp
+  setup_output_directory "$repo_slug"
+  echo "📁 Reviews will be saved to: $OUTPUT_DIR"
   
   # PR Discovery and Selection
   fetch_open_prs "$repo_slug"
@@ -442,6 +497,20 @@ main() {
   
   [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || die "PR number must be numeric"
   
+  # Get PR metadata (including base branch) if token is available
+  get_pr_metadata "$repo_slug" "$PR_NUMBER"
+  
+  # Determine base ref with priority:
+  # 1. User-specified via -b flag (highest priority)
+  # 2. Auto-detected from PR's target branch (requires GITHUB_TOKEN)
+  # 3. Default to origin/main (fallback)
+  if [[ "$user_specified_base" == false ]] && [[ -n "$PR_BASE_REF" ]]; then
+    BASE_REF="origin/$PR_BASE_REF"
+    echo "📌 Using PR target branch: $BASE_REF"
+  fi
+  
+  setup_base_ref
+  
   # Fetch and Analyze PR
   DIFF_OUTPUT=$(fetch_pr_diff "$PR_NUMBER" "$BASE_REF")
   FILES_CHANGED=$(get_files_changed "$BASE_REF")
@@ -449,8 +518,6 @@ main() {
   LINES_ADDED=$(count_lines "$DIFF_OUTPUT" '^+' | grep -v '^+++' | wc -l | tr -d ' ')
   LINES_REMOVED=$(count_lines "$DIFF_OUTPUT" '^-' | grep -v '^---' | wc -l | tr -d ' ')
   FILES_COUNT=$(echo "$FILES_CHANGED" | wc -l | tr -d ' ')
-  
-  get_pr_metadata "$repo_slug" "$PR_NUMBER"
   
   # Generate AI Review
   REVIEW_PROMPT=$(configure_codex_prompt \
