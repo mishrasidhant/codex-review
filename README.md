@@ -9,7 +9,7 @@ AI-powered pull request review tool using the Codex CLI.
 ### 1. Clone this repository
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/codex-review.git
+git clone https://github.com/mishrasidhant/codex-review.git
 cd codex-review
 ```
 
