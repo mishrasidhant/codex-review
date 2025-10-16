@@ -449,16 +449,6 @@ EOF
   echo "$review_file"
 }
 
-offer_to_open_in_editor() {
-  local review_file="$1"
-  
-  if [[ -n "${EDITOR:-}" ]]; then
-    read -rp "Open in editor? [y/N] " open_editor
-    if [[ "$open_editor" =~ ^[Yy]$ ]]; then
-      "$EDITOR" "$review_file"
-    fi
-  fi
-}
 
 # ============================================================================
 # MAIN FUNCTION
@@ -551,8 +541,6 @@ main() {
   echo "✅ Review complete!"
   echo "📄 Review saved to: $REVIEW_FILE"
   echo ""
-  
-  offer_to_open_in_editor "$REVIEW_FILE"
 }
 
 # ============================================================================
