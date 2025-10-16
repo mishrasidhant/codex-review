@@ -253,5 +253,4 @@ open $TMPDIR/pr-reviews/org-repo/
 ---
 
 ## License
-
-MIT
+Apache License - Version 2.0, January 2004
